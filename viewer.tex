@@ -1,0 +1,976 @@
+import sys
+import os
+from PyQt6.QtWidgets import (QApplication, QMainWindow, QLabel, QFileDialog,
+                             QToolBar, QStatusBar, QMessageBox, QScrollArea,
+                             QPushButton, QSlider, QHBoxLayout, QVBoxLayout,
+                             QWidget, QStackedWidget, QSizePolicy)
+from PyQt6.QtGui import (QPixmap, QTransform, QKeySequence, QAction, 
+                         QDragEnterEvent, QDropEvent, QPainter, QPen, QColor, QFont)
+from PyQt6.QtCore import Qt, QSize, QPoint, QEvent, QUrl, QRect
+
+# محاولة استيراد وسائط تشغيل الفيديو بأمان لتفادي انهيار البرنامج في حال عدم دعمها بالنظام
+MULTIMEDIA_AVAILABLE = False
+try:
+    from PyQt6.QtMultimedia import QMediaPlayer, QAudioOutput
+    from PyQt6.QtMultimediaWidgets import QVideoWidget
+    MULTIMEDIA_AVAILABLE = True
+except ImportError:
+    pass
+
+# الصيغ المدعومة للصور والفيديوهات
+IMAGE_EXTENSIONS = ('.png', '.jpg', '.jpeg', '.bmp', '.gif', '.webp', '.tiff', '.ico')
+VIDEO_EXTENSIONS = ('.mp4', '.mkv', '.avi', '.mov', '.wmv', '.webm', '.flv', '.3gp')
+MEDIA_EXTENSIONS = IMAGE_EXTENSIONS + VIDEO_EXTENSIONS
+
+
+class SplitCompareWidget(QWidget):
+    """ واجهة المقارنة الانزلاقية التفاعلية الحية للفروقات مع دعم التلميحات الذكية """
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.pixmap_before = QPixmap()
+        self.pixmap_after = QPixmap()
+        self.split_ratio = 0.5  # نسبة الانقسام تبدأ من المنتصف 50%
+        self.label_before_text = "Original"
+        self.label_after_text = "Modified"
+        
+        self.setMouseTracking(True)
+        self.setCursor(Qt.CursorShape.SplitHCursor)
+        
+        # ملاحظة استخدام تظهر عند التأشير بالماوس فوق مساحة المقارنة
+        self.setToolTip(
+            "💡 <b>Interactive Compare Guide:</b><br>"
+            "• Move your mouse left or right to slide the comparison line.<br>"
+            "• Left side shows the <b>Original Image</b>.<br>"
+            "• Right side shows the <b>Modified Image</b>.<br>"
+            "• Press <b>'C'</b> or click the button to exit."
+        )
+
+    def set_pixmaps(self, pix_before, pix_after, name_before="", name_after=""):
+        self.pixmap_before = pix_before
+        self.pixmap_after = pix_after
+        self.label_before_text = name_before
+        self.label_after_text = name_after
+        self.update()
+
+    def mouseMoveEvent(self, event):
+        width = self.width()
+        if width > 0:
+            self.split_ratio = max(0.0, min(1.0, event.position().x() / width))
+            self.update()
+
+    def paintEvent(self, event):
+        """ عملية رسم مؤمنة بالكامل ورياضية مستقلة لتفادي الشاشة السوداء تماماً """
+        try:
+            rect = self.rect()
+            if rect.isEmpty() or self.pixmap_before.isNull() or self.pixmap_after.isNull():
+                return
+
+            if self.pixmap_before.width() <= 0 or self.pixmap_before.height() <= 0:
+                return
+
+            # حساب أفضل مقاس ملائم للشاشة للحفاظ على الأبعاد الحقيقية للصورتين معاً
+            size = self.pixmap_before.size()
+            size.scale(rect.size(), Qt.AspectRatioMode.KeepAspectRatio)
+            if size.width() <= 0 or size.height() <= 0:
+                return
+
+            painter = QPainter()
+            if not painter.begin(self):
+                return
+
+            try:
+                painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+                painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+
+                # حساب التوسيط الذاتي الحسابي (تأمين كامل ضد أخطاء المكتبات الخارجية)
+                target_x = rect.x() + (rect.width() - size.width()) // 2
+                target_y = rect.y() + (rect.height() - size.height()) // 2
+                target_rect = QRect(target_x, target_y, size.width(), size.height())
+
+                # تصغير الصورتين بدقة متطابقة ليتناسبا مع الشاشة
+                scaled_before = self.pixmap_before.scaled(size, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+                scaled_after = self.pixmap_after.scaled(size, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+
+                # تحديد إحداثي خط الانقسام
+                split_x = target_rect.left() + int(target_rect.width() * self.split_ratio)
+
+                # 1. رسم الصورة الأصلية (الجهة اليسرى كقاعدة خلفية كاملة)
+                painter.drawPixmap(target_rect.topLeft(), scaled_before)
+
+                # 2. رسم الصورة المعدلة في الجهة اليمنى مقصوصة بشكل مستقل
+                painter.save()
+                clip_rect = QRect(rect.x(), rect.y(), rect.width(), rect.height())
+                clip_rect.setLeft(split_x)
+                painter.setClipRect(clip_rect)
+                painter.drawPixmap(target_rect.topLeft(), scaled_after)
+                painter.restore()
+
+                # 3. خط التقسيم النيون الأزرق
+                painter.setPen(QPen(QColor("#3b82f6"), 3))
+                painter.drawLine(split_x, target_rect.top(), split_x, target_rect.bottom())
+
+                # 4. مؤشر الدائرة التفاعلية
+                painter.setBrush(QColor("#3b82f6"))
+                painter.drawEllipse(QPoint(split_x, target_rect.center().y()), 10, 10)
+                painter.setBrush(QColor("#ffffff"))
+                painter.drawEllipse(QPoint(split_x, target_rect.center().y()), 4, 4)
+
+                # 5. طباعة أسماء الصورتين
+                font = QFont("Segoe UI", 10, QFont.Weight.Bold)
+                painter.setFont(font)
+                
+                # تسمية الصورة اليسرى (الأصلية)
+                painter.setPen(QColor(255, 255, 255, 180))
+                painter.drawText(target_rect.left() + 15, target_rect.top() + 30, f"◀ {self.label_before_text}")
+                
+                # تسمية الصورة اليمنى (المعدلة)
+                painter.setPen(QColor(96, 165, 250, 180))
+                text_width = painter.fontMetrics().horizontalAdvance(f"{self.label_after_text} ▶")
+                painter.drawText(target_rect.right() - text_width - 15, target_rect.top() + 30, f"{self.label_after_text} ▶")
+            except Exception as e:
+                print(f"Compare Draw Error: {e}")
+            finally:
+                # إغلاق محرك الرسم اليدوي بشكل آمن لمنع تهيج النظام
+                painter.end()
+        except Exception as e:
+            print(f"Compare PaintEvent Error: {e}")
+
+
+class ProfessionalMediaPlatform(QMainWindow):
+    def __init__(self, initial_file=None):
+        super().__init__()
+        self.current_filepath = None
+        self.media_list = []
+        self.zoom_factor = 1.0
+        self.rotation_angle = 0
+        self.drag_position = None
+        self.is_looping = False
+        
+        # حماية التهيئة الافتراضية للوسائط لتجنب الانهيار التام
+        self.multimedia_enabled = MULTIMEDIA_AVAILABLE
+        if self.multimedia_enabled:
+            try:
+                self.media_player = QMediaPlayer()
+                self.audio_output = QAudioOutput()
+                self.media_player.setAudioOutput(self.audio_output)
+            except Exception:
+                self.multimedia_enabled = False
+
+        self.setAcceptDrops(True)
+        self.init_ui()
+        
+        if self.multimedia_enabled:
+            try:
+                self.media_player.positionChanged.connect(self.on_video_position_changed)
+                self.media_player.durationChanged.connect(self.on_video_duration_changed)
+                self.media_player.mediaStatusChanged.connect(self.on_media_status_changed)
+                self.media_player.playbackStateChanged.connect(self.on_playback_state_changed)
+            except Exception:
+                self.multimedia_enabled = False
+        
+        if initial_file and os.path.isfile(initial_file):
+            self.load_media(initial_file)
+
+    def init_ui(self):
+        self.setWindowTitle("OmniView Platform - Developed by Eng. Mohamed Shaheed Al-Aajibi")
+        self.resize(1150, 780)
+        
+        # تنسيق الثيم الداكن مع تخصيص تلميحات الماوس (QToolTip) بشكل غاية في الأناقة
+        self.setStyleSheet("""
+            QMainWindow {
+                background-color: #0b0b0d;
+            }
+            QToolBar {
+                background-color: #121215;
+                border-bottom: 1px solid #1e1e24;
+                spacing: 12px;
+                padding: 6px;
+            }
+            QToolBar QToolButton {
+                color: #f1f5f9;
+                background-color: #1e1e24;
+                border: 1px solid #2d2d34;
+                border-radius: 8px;
+                padding: 6px 14px;
+                font-family: 'Segoe UI', Arial, sans-serif;
+                font-size: 13px;
+                font-weight: 500;
+            }
+            QToolBar QToolButton:hover {
+                background-color: #2d2d34;
+                border-color: #3b82f6;
+                color: #60a5fa;
+            }
+            QScrollArea {
+                border: none;
+                background-color: #050506;
+            }
+            QStatusBar {
+                background-color: #121215;
+                color: #94a3b8;
+                font-family: 'Segoe UI', Arial, sans-serif;
+                font-size: 12px;
+                border-top: 1px solid #1e1e24;
+            }
+            QSlider::groove:horizontal {
+                border: 1px solid #2d2d34;
+                height: 6px;
+                background: #1e1e24;
+                border-radius: 3px;
+            }
+            QSlider::sub-page:horizontal {
+                background: #3b82f6;
+                border-radius: 3px;
+            }
+            QSlider::handle:horizontal {
+                background: #ffffff;
+                border: 2px solid #3b82f6;
+                width: 14px;
+                height: 14px;
+                margin: -4px 0;
+                border-radius: 7px;
+            }
+            QSlider::handle:horizontal:hover {
+                background: #60a5fa;
+                border-color: #60a5fa;
+            }
+            QToolTip {
+                background-color: #1a1a1e;
+                color: #60a5fa;
+                border: 1px solid #3b82f6;
+                border-radius: 6px;
+                padding: 10px;
+                font-family: 'Segoe UI', sans-serif;
+                font-size: 12px;
+                line-height: 1.4;
+            }
+        """)
+
+        self.central_stack = QStackedWidget()
+        self.setCentralWidget(self.central_stack)
+        
+        # 1. شاشة الترحيب (صفحة 0)
+        self.create_splash_screen()
+        
+        # 2. عارض الصور (صفحة 1)
+        self.scroll_area = QScrollArea()
+        self.scroll_area.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        
+        # حاوية ذكية لتوسيط الصورة وتثبيتها بأبعادها الواقعية 1:1 دون أي تمطيط عشوائي
+        self.image_container = QWidget()
+        self.image_container_layout = QVBoxLayout(self.image_container)
+        self.image_container_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.image_container_layout.setContentsMargins(0, 0, 0, 0)
+        
+        self.image_label = QLabel()
+        self.image_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.image_label.setScaledContents(False) 
+        
+        self.image_container_layout.addWidget(self.image_label)
+        self.scroll_area.setWidget(self.image_container)
+        self.scroll_area.setWidgetResizable(True)
+        self.scroll_area.viewport().installEventFilter(self)
+        self.central_stack.addWidget(self.scroll_area)
+        
+        # 3. مشغل الفيديو (صفحة 2)
+        self.video_widget = QVideoWidget()
+        self.video_widget.setStyleSheet("background-color: #000000;")
+        if self.multimedia_enabled:
+            self.media_player.setVideoOutput(self.video_widget)
+        self.central_stack.addWidget(self.video_widget)
+
+        # 4. واجهة المقارنة (صفحة 3)
+        self.compare_widget = SplitCompareWidget()
+        self.central_stack.addWidget(self.compare_widget)
+        
+        self.central_stack.setCurrentIndex(0)
+        self.create_navigation_overlays()
+        
+        self.create_actions()
+        self.create_toolbar()
+        self.create_bottom_dynamic_panels()
+
+    def create_splash_screen(self):
+        self.splash_widget = QWidget()
+        splash_layout = QVBoxLayout(self.splash_widget)
+        splash_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        
+        welcome_title = QLabel("OmniView Premium Platform")
+        welcome_title.setStyleSheet("color: #60a5fa; font-family: 'Segoe UI'; font-size: 28px; font-weight: bold;")
+        welcome_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        
+        sub_text = QLabel("Drag & Drop any Image or Video here\n- or click Open to explore -")
+        sub_text.setStyleSheet("color: #64748b; font-family: 'Segoe UI'; font-size: 16px; line-height: 1.5;")
+        sub_text.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        
+        dev_credit = QLabel("Designed & Built by Eng. Mohamed Shaheed Al-Aajibi")
+        dev_credit.setStyleSheet("color: #3b82f6; font-family: 'Segoe UI'; font-size: 13px; font-weight: 500; margin-top: 30px;")
+        dev_credit.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        
+        splash_layout.addWidget(welcome_title)
+        splash_layout.addSpacing(10)
+        splash_layout.addWidget(sub_text)
+        splash_layout.addWidget(dev_credit)
+        
+        self.central_stack.addWidget(self.splash_widget)
+
+    def create_navigation_overlays(self):
+        self.btn_prev = QPushButton("◀", self)
+        self.btn_prev.setFixedSize(55, 55)
+        self.btn_prev.clicked.connect(self.show_previous_media)
+        
+        self.btn_next = QPushButton("▶", self)
+        self.btn_next.setFixedSize(55, 55)
+        self.btn_next.clicked.connect(self.show_next_media)
+        
+        overlay_style = """
+            QPushButton {
+                background-color: rgba(18, 18, 21, 160);
+                color: #f8fafc;
+                border: 1px solid rgba(255, 255, 255, 0.08);
+                border-radius: 27px;
+                font-size: 22px;
+            }
+            QPushButton:hover {
+                background-color: rgba(59, 130, 246, 200);
+                border-color: #60a5fa;
+            }
+        """
+        self.btn_prev.setStyleSheet(overlay_style)
+        self.btn_next.setStyleSheet(overlay_style)
+        
+        self.btn_prev.hide()
+        self.btn_next.hide()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self.central_stack.currentIndex() != 0:
+            padding = 24
+            y_position = (self.height() - self.btn_prev.height()) // 2
+            self.btn_prev.move(padding, y_position)
+            self.btn_next.move(self.width() - self.btn_next.width() - padding, y_position)
+            self.btn_prev.raise_()
+            self.btn_next.raise_()
+
+    def create_bottom_dynamic_panels(self):
+        self.status_bar = QStatusBar()
+        self.setStatusBar(self.status_bar)
+        self.status_bar.showMessage("Ready | Developed by Eng. Mohamed Shaheed Al-Aajibi")
+
+        self.image_control_widget = QWidget()
+        img_layout = QHBoxLayout(self.image_control_widget)
+        img_layout.setContentsMargins(5, 0, 15, 0)
+        img_layout.setSpacing(10)
+        
+        self.zoom_label = QLabel("100%")
+        self.zoom_label.setStyleSheet("color: #f1f5f9; font-weight: bold; font-family: 'Segoe UI'; font-size: 12px;")
+        
+        self.zoom_slider = QSlider(Qt.Orientation.Horizontal)
+        self.zoom_slider.setMinimum(10)
+        self.zoom_slider.setMaximum(500)
+        self.zoom_slider.setValue(100)
+        self.zoom_slider.setFixedWidth(150)
+        self.zoom_slider.valueChanged.connect(self.on_slider_zoom_changed)
+        
+        img_layout.addWidget(self.zoom_label)
+        img_layout.addWidget(self.zoom_slider)
+        
+        self.video_control_widget = QWidget()
+        vid_layout = QHBoxLayout(self.video_control_widget)
+        vid_layout.setContentsMargins(5, 0, 15, 0)
+        vid_layout.setSpacing(10)
+        
+        self.btn_play_pause = QPushButton("▶️")
+        self.btn_play_pause.setFixedSize(32, 28)
+        self.btn_play_pause.setStyleSheet("""
+            QPushButton {
+                background-color: #1e1e24; border: 1px solid #2d2d34; border-radius: 4px; color: white; font-size: 12px;
+            }
+            QPushButton:hover { background-color: #2d2d34; border-color: #3b82f6; }
+        """)
+        self.btn_play_pause.clicked.connect(self.toggle_play_pause)
+
+        self.btn_stop = QPushButton("⏹️")
+        self.btn_stop.setFixedSize(32, 28)
+        self.btn_stop.setStyleSheet("""
+            QPushButton {
+                background-color: #1e1e24; border: 1px solid #2d2d34; border-radius: 4px; color: white; font-size: 11px;
+            }
+            QPushButton:hover { background-color: #2d2d34; border-color: #ef4444; color: #ef4444; }
+        """)
+        self.btn_stop.clicked.connect(self.stop_video)
+
+        self.btn_loop = QPushButton("🔁")
+        self.btn_loop.setCheckable(True)
+        self.btn_loop.setFixedSize(32, 28)
+        self.btn_loop.setStyleSheet("""
+            QPushButton {
+                background-color: #1e1e24; border: 1px solid #2d2d34; border-radius: 4px; color: #94a3b8; font-size: 12px;
+            }
+            QPushButton:hover { background-color: #2d2d34; border-color: #3b82f6; }
+            QPushButton:checked { background-color: #3b82f6; border-color: #60a5fa; color: white; }
+        """)
+        self.btn_loop.toggled.connect(self.toggle_loop)
+        
+        self.time_label = QLabel("00:00 / 00:00")
+        self.time_label.setStyleSheet("color: #94a3b8; font-family: 'Consolas', monospace; font-size: 12px;")
+        
+        self.timeline_slider = QSlider(Qt.Orientation.Horizontal)
+        self.timeline_slider.setMinimum(0)
+        self.timeline_slider.sliderMoved.connect(self.set_video_position)
+        
+        self.btn_volume = QPushButton("🔊")
+        self.btn_volume.setFixedSize(28, 28)
+        self.btn_volume.setStyleSheet("background: transparent; border: none; font-size: 14px; color: #94a3b8;")
+        self.btn_volume.clicked.connect(self.toggle_mute)
+        
+        self.volume_slider = QSlider(Qt.Orientation.Horizontal)
+        self.volume_slider.setMinimum(0)
+        self.volume_slider.setMaximum(100)
+        self.volume_slider.setValue(70)
+        self.volume_slider.setFixedWidth(80)
+        self.volume_slider.valueChanged.connect(self.on_volume_changed)
+        
+        vid_layout.addWidget(self.btn_play_pause)
+        vid_layout.addWidget(self.btn_stop)
+        vid_layout.addWidget(self.btn_loop)
+        vid_layout.addWidget(self.time_label)
+        vid_layout.addWidget(self.timeline_slider)
+        vid_layout.addWidget(self.btn_volume)
+        vid_layout.addWidget(self.volume_slider)
+
+        self.status_bar.addPermanentWidget(self.image_control_widget)
+        self.status_bar.addPermanentWidget(self.video_control_widget)
+        self.image_control_widget.hide()
+        self.video_control_widget.hide()
+
+    def create_actions(self):
+        self.open_act = QAction("📂 Open Media", self)
+        self.open_act.setShortcut(QKeySequence.StandardKey.Open)
+        self.open_act.triggered.connect(self.open_file_dialog)
+        
+        self.prev_act = QAction("◀ Prev File", self)
+        self.prev_act.setShortcuts([Qt.Key.Key_PageUp, Qt.Key.Key_A])
+        self.prev_act.triggered.connect(self.show_previous_media)
+        
+        self.next_act = QAction("Next File ▶", self)
+        self.next_act.setShortcuts([Qt.Key.Key_PageDown, Qt.Key.Key_D])
+        self.next_act.triggered.connect(self.show_next_media)
+        
+        self.zoom_in_act = QAction("➕ Zoom In", self)
+        self.zoom_in_act.setShortcut(QKeySequence.StandardKey.ZoomIn)
+        self.zoom_in_act.triggered.connect(self.zoom_in)
+        
+        self.zoom_out_act = QAction("➖ Zoom Out", self)
+        self.zoom_out_act.setShortcut(QKeySequence.StandardKey.ZoomOut)
+        self.zoom_out_act.triggered.connect(self.zoom_out)
+        
+        self.rot_right_act = QAction("⟳ Rotate", self)
+        self.rot_right_act.triggered.connect(self.rotate_right)
+        
+        self.fit_act = QAction("🖥️ Fit Screen", self)
+        self.fit_act.triggered.connect(self.fit_to_screen)
+
+        # تحسين زر المقارنة وتزويده بتلميح ذكي يظهر عند تأشير الماوس
+        self.compare_act = QAction("⚖️ Compare Split", self)
+        self.compare_act.setShortcut(QKeySequence("C"))
+        self.compare_act.setToolTip(
+            "<b>Split Compare Mode (Shortcut: C)</b><br>"
+            "Compares current image with the previous one in the folder.<br>"
+            "👉 <i>How to use:</i> Just hover over the image and move your mouse left/right to slide the division line."
+        )
+        self.compare_act.triggered.connect(self.toggle_compare_mode)
+
+        self.about_act = QAction("ℹ️ About", self)
+        self.about_act.triggered.connect(self.show_about)
+
+    def create_toolbar(self):
+        toolbar = QToolBar("Media Toolbar")
+        toolbar.setMovable(False)
+        toolbar.setIconSize(QSize(20, 20))
+        self.addToolBar(toolbar)
+        
+        toolbar.addAction(self.open_act)
+        toolbar.addSeparator()
+        toolbar.addAction(self.prev_act)
+        toolbar.addAction(self.next_act)
+        toolbar.addSeparator()
+        toolbar.addAction(self.zoom_in_act)
+        toolbar.addAction(self.zoom_out_act)
+        toolbar.addAction(self.fit_act)
+        toolbar.addAction(self.rot_right_act)
+        toolbar.addAction(self.compare_act) 
+        toolbar.addSeparator()
+        toolbar.addAction(self.about_act)
+
+    def dragEnterEvent(self, event: QDragEnterEvent):
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+
+    def dropEvent(self, event: QDropEvent):
+        for url in event.mimeData().urls():
+            filepath = url.toLocalFile()
+            if filepath.lower().endswith(MEDIA_EXTENSIONS):
+                self.load_media(filepath)
+                break
+
+    def open_file_dialog(self):
+        all_formats = " ".join([f"*{ext}" for ext in MEDIA_EXTENSIONS])
+        file_filter = f"Media Files ({all_formats});;All Files (*)"
+        filepath, _ = QFileDialog.getOpenFileName(self, "Open Media File", "", file_filter)
+        if filepath:
+            self.load_media(filepath)
+
+    def load_media(self, filepath):
+        # حماية مشغل الفيديو وتأمين عدم الانهيار التام
+        try:
+            if self.multimedia_enabled:
+                self.media_player.stop()
+        except Exception:
+            pass
+
+        self.current_filepath = os.path.abspath(filepath)
+        directory = os.path.dirname(self.current_filepath)
+        
+        # حماية قراءة الملفات في حال كانت مفقودة أو مقفلة
+        try:
+            files = os.listdir(directory)
+            self.media_list = sorted([
+                os.path.abspath(os.path.join(directory, f)) for f in files
+                if f.lower().endswith(MEDIA_EXTENSIONS)
+            ])
+        except Exception:
+            self.media_list = [self.current_filepath]
+            
+        self.btn_prev.show()
+        self.btn_next.show()
+        
+        # تصفح مرن وآمن في وضع المقارنة النشط
+        if self.central_stack.currentIndex() == 3:
+            success = self.setup_compare_mode()
+            if not success:
+                self.show_image_mode()
+        else:
+            if self.current_filepath.lower().endswith(VIDEO_EXTENSIONS):
+                self.show_video_mode()
+            else:
+                self.show_image_mode()
+
+    def show_image_mode(self):
+        self.central_stack.setCurrentIndex(1)
+        self.video_control_widget.hide()
+        self.image_control_widget.show()
+        self.compare_act.setText("⚖️ Compare Split")
+        self.rotation_angle = 0
+        
+        # حساب التكبير الافتراضي تلقائياً ليلائم عرض نافذة التطبيق تماماً فور التحميل
+        try:
+            pixmap = QPixmap(self.current_filepath)
+            if not pixmap.isNull():
+                viewport_width = self.scroll_area.viewport().width()
+                # حماية في حال عدم اكتمال تهيئة أبعاد الواجهة بعد
+                if viewport_width <= 100:
+                    viewport_width = self.width() - 4  # استخدام عرض النافذة ناقص الإطار
+                
+                if pixmap.width() > 0:
+                    # ملاءمة العرض بدقة (محدود بين 10% إلى 500% لسلامة التنسيق)
+                    self.zoom_factor = max(0.1, min(5.0, viewport_width / pixmap.width()))
+                else:
+                    self.zoom_factor = 1.0
+            else:
+                self.zoom_factor = 1.0
+        except Exception:
+            self.zoom_factor = 1.0
+            
+        self.display_image()
+
+    def show_video_mode(self):
+        if not self.multimedia_enabled:
+            QMessageBox.warning(self, "Codec Warning", "Video playback is unavailable on this computer due to missing Windows media components.")
+            self.show_image_mode()
+            return
+
+        self.central_stack.setCurrentIndex(2)
+        self.image_control_widget.hide()
+        self.video_control_widget.show()
+        self.compare_act.setText("⚖️ Compare Split")
+        
+        try:
+            self.media_player.setSource(QUrl.fromLocalFile(self.current_filepath))
+            self.media_player.play()
+        except Exception as e:
+            self.status_bar.showMessage(f"Codec error playing video: {str(e)}")
+
+        self.setWindowTitle(f"OmniView Player - {os.path.basename(self.current_filepath)} - Eng. Mohamed Shaheed Al-Aajibi")
+        self.status_bar.showMessage(f"Video: {os.path.splitext(self.current_filepath)[1].upper()} | Developed by Eng. Mohamed Shaheed Al-Aajibi")
+
+    def display_image(self, update_slider=True):
+        if not self.current_filepath:
+            return
+            
+        pixmap = QPixmap(self.current_filepath)
+        if pixmap.isNull():
+            self.status_bar.showMessage("Error loading image.")
+            return
+            
+        if self.rotation_angle != 0:
+            transform = QTransform().rotate(self.rotation_angle)
+            pixmap = pixmap.transformed(transform, Qt.TransformationMode.SmoothTransformation)
+            
+        new_width = max(1, int(pixmap.width() * self.zoom_factor))
+        new_height = max(1, int(pixmap.height() * self.zoom_factor))
+        
+        scaled_pixmap = pixmap.scaled(new_width, new_height, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+        
+        self.image_label.setPixmap(scaled_pixmap)
+        self.image_label.setFixedSize(scaled_pixmap.size())
+        
+        if update_slider:
+            self.zoom_slider.blockSignals(True)
+            self.zoom_slider.setValue(int(self.zoom_factor * 100))
+            self.zoom_slider.blockSignals(False)
+            
+        self.zoom_label.setText(f"{int(self.zoom_factor * 100)}%")
+        self.setWindowTitle(f"OmniView - {os.path.basename(self.current_filepath)} - Eng. Mohamed Shaheed Al-Aajibi")
+        self.status_bar.showMessage(f"Image: {os.path.splitext(self.current_filepath)[1].upper()} | Developed by Eng. Mohamed Shaheed Al-Aajibi")
+
+    def on_slider_zoom_changed(self, value):
+        self.zoom_factor = value / 100.0
+        self.display_image(update_slider=False)
+
+    def toggle_compare_mode(self):
+        """ تفعيل أو إلغاء ميزة مقارنة الفروقات الانزلاقية """
+        if self.central_stack.currentIndex() == 3:
+            self.show_image_mode()
+            self.status_bar.showMessage("Exited Compare Mode | Developed by Eng. Mohamed Shaheed Al-Aajibi")
+        else:
+            if self.central_stack.currentIndex() != 1:
+                self.status_bar.showMessage("Comparison mode is only supported for image files.")
+                return
+            
+            # منع التفعيل إذا لم تكن هناك صورة محملة أساساً لتفادي الانهيار التام
+            if not self.current_filepath:
+                self.status_bar.showMessage("Please load an image first before comparing.")
+                return
+
+            success = self.setup_compare_mode()
+            if success:
+                self.central_stack.setCurrentIndex(3)
+                self.compare_act.setText("❌ Exit Compare")
+                self.image_control_widget.hide()
+                self.video_control_widget.hide()
+                self.status_bar.showMessage("Compare Mode Active: Move your mouse left/right to slide | Developed by Eng. Mohamed Shaheed Al-Aajibi")
+
+    def setup_compare_mode(self):
+        """ حماية برمجية معالجة تمنع الانهيار نهائياً عند استدعاء صور المقارنة التالفة أو المفردة """
+        if not self.current_filepath or len(self.media_list) < 2:
+            self.status_bar.showMessage("Need at least 2 images in the folder to compare!")
+            return False
+
+        try:
+            idx = self.media_list.index(self.current_filepath)
+        except ValueError:
+            # حماية المسارات غير المتوافقة لمنع الانهيار
+            self.status_bar.showMessage("Path index error. Cannot start comparison.")
+            return False
+
+        try:
+            if idx == 0:
+                before_path = self.media_list[0]
+                after_path = self.media_list[1]
+            else:
+                before_path = self.media_list[idx - 1]
+                after_path = self.current_filepath
+
+            # التأكد من صحة نوع ملف المقارنة لمنع تهيج الذاكرة
+            if before_path.lower().endswith(VIDEO_EXTENSIONS) or after_path.lower().endswith(VIDEO_EXTENSIONS):
+                self.status_bar.showMessage("Videos cannot be compared.")
+                return False
+
+            pix_before = QPixmap(before_path)
+            pix_after = QPixmap(after_path)
+
+            if pix_before.isNull() or pix_after.isNull():
+                self.status_bar.showMessage("Failed to load compare images. File may be corrupted.")
+                return False
+
+            name_before = os.path.basename(before_path)
+            name_after = os.path.basename(after_path)
+
+            self.compare_widget.set_pixmaps(pix_before, pix_after, name_before, name_after)
+            return True
+        except Exception as e:
+            self.status_bar.showMessage(f"Error loading comparison: {str(e)}")
+            return False
+
+    def show_previous_media(self):
+        if not self.current_filepath or not self.media_list:
+            return
+        try:
+            idx = self.media_list.index(self.current_filepath)
+            if idx > 0:
+                new_path = self.media_list[idx - 1]
+                if self.central_stack.currentIndex() == 3 and new_path.lower().endswith(VIDEO_EXTENSIONS):
+                    self.status_bar.showMessage("Videos cannot be loaded in compare mode.")
+                    return
+                self.load_media(new_path)
+        except ValueError:
+            pass
+
+    def show_next_media(self):
+        if not self.current_filepath or not self.media_list:
+            return
+        try:
+            idx = self.media_list.index(self.current_filepath)
+            if idx < len(self.media_list) - 1:
+                new_path = self.media_list[idx + 1]
+                if self.central_stack.currentIndex() == 3 and new_path.lower().endswith(VIDEO_EXTENSIONS):
+                    self.status_bar.showMessage("Videos cannot be loaded in compare mode.")
+                    return
+                self.load_media(new_path)
+        except ValueError:
+            pass
+
+    def zoom_in(self):
+        if self.central_stack.currentIndex() == 1:
+            if self.zoom_factor < 5.0:
+                self.zoom_factor = min(5.0, self.zoom_factor + 0.10)
+                self.display_image()
+
+    def zoom_out(self):
+        if self.central_stack.currentIndex() == 1:
+            if self.zoom_factor > 0.1:
+                self.zoom_factor = max(0.1, self.zoom_factor - 0.10)
+                self.display_image()
+
+    def rotate_right(self):
+        if self.central_stack.currentIndex() == 1:
+            self.rotation_angle = (self.rotation_angle + 90) % 360
+            self.display_image()
+
+    def fit_to_screen(self):
+        if self.central_stack.currentIndex() != 1:
+            return
+        pixmap = QPixmap(self.current_filepath)
+        if pixmap.isNull():
+            return
+        view_size = self.scroll_area.viewport().size()
+        width_ratio = view_size.width() / pixmap.width()
+        height_ratio = view_size.height() / pixmap.height()
+        self.zoom_factor = min(width_ratio, height_ratio) * 0.95
+        self.display_image()
+
+    # ------------------ فعاليات تحكم الفيديو ------------------
+    def toggle_play_pause(self):
+        if not self.multimedia_enabled: return
+        try:
+            if self.media_player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+                self.media_player.pause()
+            else:
+                self.media_player.play()
+        except Exception:
+            pass
+
+    def stop_video(self):
+        if not self.multimedia_enabled: return
+        try:
+            self.media_player.stop()
+        except Exception:
+            pass
+
+    def toggle_loop(self, checked):
+        self.is_looping = checked
+        if self.is_looping:
+            self.status_bar.showMessage("Looping: ON | Developed by Eng. Mohamed Shaheed Al-Aajibi", 3000)
+        else:
+            self.status_bar.showMessage("Looping: OFF | Developed by Eng. Mohamed Shaheed Al-Aajibi", 3000)
+
+    def set_video_position(self, position):
+        if not self.multimedia_enabled: return
+        try:
+            self.media_player.setPosition(position)
+        except Exception:
+            pass
+
+    def on_video_position_changed(self, position):
+        self.timeline_slider.blockSignals(True)
+        self.timeline_slider.setValue(position)
+        self.timeline_slider.blockSignals(False)
+        try:
+            self.update_time_label(position, self.media_player.duration())
+        except Exception:
+            pass
+
+    def on_video_duration_changed(self, duration):
+        self.timeline_slider.setRange(0, duration)
+        try:
+            self.update_time_label(self.media_player.position(), duration)
+        except Exception:
+            pass
+
+    def on_media_status_changed(self, status):
+        if status == QMediaPlayer.MediaStatus.EndOfMedia:
+            if self.is_looping and self.multimedia_enabled:
+                try:
+                    self.media_player.setPosition(0)
+                    self.media_player.play()
+                except Exception:
+                    pass
+
+    def on_playback_state_changed(self, state):
+        if state == QMediaPlayer.PlaybackState.PlayingState:
+            self.btn_play_pause.setText("⏸️")
+        else:
+            self.btn_play_pause.setText("▶️")
+
+    def update_time_label(self, position, duration):
+        pos_str = self.format_time_ms(position)
+        dur_str = self.format_time_ms(duration)
+        self.time_label.setText(f"{pos_str} / {dur_str}")
+
+    def format_time_ms(self, ms):
+        seconds = (ms // 1000) % 60
+        minutes = (ms // (1000 * 60)) % 60
+        hours = (ms // (1000 * 60 * 60)) % 24
+        if hours > 0:
+            return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+        return f"{minutes:02d}:{seconds:02d}"
+
+    def on_volume_changed(self, value):
+        if not self.multimedia_enabled: return
+        try:
+            self.audio_output.setVolume(value / 100.0)
+            if value == 0:
+                self.btn_volume.setText("🔇")
+            elif value < 40:
+                self.btn_volume.setText("🔈")
+            else:
+                self.btn_volume.setText("🔊")
+        except Exception:
+            pass
+
+    def toggle_mute(self):
+        if not self.multimedia_enabled: return
+        try:
+            if self.audio_output.isMuted():
+                self.audio_output.setMuted(False)
+                self.btn_volume.setText("🔊" if self.volume_slider.value() >= 40 else "🔈")
+            else:
+                self.audio_output.setMuted(True)
+                self.btn_volume.setText("🔇")
+        except Exception:
+            pass
+
+    # ------------------ فلترة وتلقي الأحداث ------------------
+    def eventFilter(self, source, event):
+        if source == self.scroll_area.viewport() and self.central_stack.currentIndex() == 1:
+            if event.type() == QEvent.Type.Wheel:
+                modifiers = QApplication.keyboardModifiers()
+                if modifiers == Qt.KeyboardModifier.ControlModifier:
+                    if event.angleDelta().y() > 0:
+                        self.zoom_in()
+                    else:
+                        self.zoom_out()
+                    return True
+                else:
+                    if not self.scroll_area.verticalScrollBar().isVisible():
+                        if event.angleDelta().y() > 0:
+                            self.show_previous_media()
+                        else:
+                            self.show_next_media()
+                        return True
+            
+            elif event.type() == QEvent.Type.MouseButtonPress:
+                if event.button() == Qt.MouseButton.LeftButton:
+                    self.drag_position = event.pos()
+                    self.scroll_area.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
+                    return True
+            elif event.type() == QEvent.Type.MouseButtonRelease:
+                if event.button() == Qt.MouseButton.LeftButton:
+                    self.drag_position = None
+                    self.scroll_area.viewport().setCursor(Qt.CursorShape.ArrowCursor)
+                    return True
+            elif event.type() == QEvent.Type.MouseMove:
+                if self.drag_position is not None:
+                    delta = event.pos() - self.drag_position
+                    self.drag_position = event.pos()
+                    h_bar = self.scroll_area.horizontalScrollBar()
+                    v_bar = self.scroll_area.verticalScrollBar()
+                    h_bar.setValue(h_bar.value() - delta.x())
+                    v_bar.setValue(v_bar.value() - delta.y())
+                    return True
+                    
+        return super().eventFilter(source, event)
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Space:
+            if self.central_stack.currentIndex() == 2:
+                self.toggle_play_pause()
+                event.accept()
+                return
+                
+        elif event.key() == Qt.Key.Key_Left:
+            if self.central_stack.currentIndex() == 2:
+                if self.multimedia_enabled:
+                    try:
+                        self.media_player.setPosition(max(0, self.media_player.position() - 10000))
+                    except Exception: pass
+                event.accept()
+            else:
+                self.show_previous_media()
+                event.accept()
+                
+        elif event.key() == Qt.Key.Key_Right:
+            if self.central_stack.currentIndex() == 2:
+                if self.multimedia_enabled:
+                    try:
+                        self.media_player.setPosition(min(self.media_player.duration(), self.media_player.position() + 10000))
+                    except Exception: pass
+                event.accept()
+            else:
+                self.show_next_media()
+                event.accept()
+
+        elif event.key() == Qt.Key.Key_Up:
+            if self.central_stack.currentIndex() == 2:
+                new_vol = min(100, self.volume_slider.value() + 5)
+                self.volume_slider.setValue(new_vol)
+                self.status_bar.showMessage(f"Volume: {new_vol}% | Developed by Eng. Mohamed Shaheed Al-Aajibi", 1500)
+                event.accept()
+                
+        elif event.key() == Qt.Key.Key_Down:
+            if self.central_stack.currentIndex() == 2:
+                new_vol = max(0, self.volume_slider.value() - 5)
+                self.volume_slider.setValue(new_vol)
+                self.status_bar.showMessage(f"Volume: {new_vol}% | Developed by Eng. Mohamed Shaheed Al-Aajibi", 1500)
+                event.accept()
+        else:
+            super().keyPressEvent(event)
+
+    def closeEvent(self, event):
+        try:
+            if self.multimedia_enabled:
+                self.media_player.stop()
+        except Exception:
+            pass
+        event.accept()
+
+    def show_about(self):
+        QMessageBox.about(
+            self,
+            "About OmniView",
+            "<h3>OmniView Premium Platform v2.3.1</h3>"
+            "<p>A professional lightweight Image & Video Platform designed to handle all multimedia formats smoothly.</p>"
+            "<p><b>Security Patches:</b> Safe path matching index fallback to prevent crash, graceful multimedia fallback for missing system components.</p>"
+            "<p><b>Interactive Tooltips:</b> Integrated hover guides for Compare split sliders.</p>"
+            "<p><b>Developer:</b> Eng. Mohamed Shaheed Al-Aajibi</p>"
+            "<p>All rights reserved © 2026</p>"
+        )
+
+
+if __name__ == "__main__":
+    app = QApplication(sys.argv)
+    initial_file = sys.argv[1] if len(sys.argv) > 1 else None
+    viewer = ProfessionalMediaPlatform(initial_file)
+    viewer.show()
+    sys.exit(app.exec())
